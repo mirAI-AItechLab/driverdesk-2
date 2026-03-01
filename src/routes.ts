@@ -21,9 +21,47 @@ const twilioService = new TwilioService(config);
 // In-memory store for debug
 let latestRequestCard: RequestCard | null = null;
 
+// Call Status Store (MVP)
+interface CallStatus {
+  status: 'idle' | 'ringing' | 'accepted' | 'voicemail';
+  updatedAt: number;
+  reason?: string;
+}
+
+const callStatusMap = new Map<string, CallStatus>();
+
 // Health Check
 router.get('/health', (req: Request, res: Response) => {
   res.status(200).json({ status: 'ok' });
+});
+
+// API: Call Status Update
+router.post('/api/call/status', (req: Request, res: Response) => {
+  const { channelName, status, reason } = req.body;
+  if (!channelName || !status) {
+    return res.status(400).json({ error: 'Missing channelName or status' });
+  }
+  
+  const newStatus: CallStatus = {
+    status,
+    updatedAt: Date.now(),
+    reason
+  };
+  
+  callStatusMap.set(channelName, newStatus);
+  console.log(`Call status updated for ${channelName}: ${status}`);
+  res.json(newStatus);
+});
+
+// API: Get Call Status
+router.get('/api/call/status', (req: Request, res: Response) => {
+  const channelName = req.query.channelName as string;
+  if (!channelName) {
+    return res.status(400).json({ error: 'Missing channelName' });
+  }
+  
+  const status = callStatusMap.get(channelName) || { status: 'idle', updatedAt: Date.now() };
+  res.json(status);
 });
 
 // Debug Latest Request Card
@@ -56,6 +94,27 @@ router.get('/api/agora/token', (req: Request, res: Response) => {
   res.json({ token });
 });
 
+// API: Briefing TTS
+router.post('/api/briefing/tts', async (req: Request, res: Response) => {
+  try {
+    const { text } = req.body;
+    if (!text) {
+      return res.status(400).json({ error: 'Missing text' });
+    }
+
+    const audioUrl = await MockLLMService.generateTTS(text);
+    if (!audioUrl) {
+      // Fallback: return null so frontend uses browser TTS
+      return res.json({ audioUrl: null });
+    }
+
+    res.json({ audioUrl });
+  } catch (error) {
+    console.error('Error in briefing TTS:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
 // API: Voicemail Upload
 router.post('/api/voicemail/upload', upload.single('audio'), async (req: Request, res: Response) => {
   try {
@@ -72,15 +131,49 @@ router.post('/api/voicemail/upload', upload.single('audio'), async (req: Request
 
     // Mock briefing audio URL (e.g. could be a TTS service or static file)
     // For demo, we'll return a placeholder or null if frontend handles TTS
-    const briefingAudioUrl = null; 
+    const briefingAudioUrl = await MockLLMService.generateTTS(briefing);
 
     res.json({
       transcript,
       requestCard,
-      briefingAudioUrl
+      briefingAudioUrl,
+      briefingText: briefing // Also return text for frontend to display
     });
   } catch (error) {
     console.error('Error in voicemail upload:', error);
+    res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+// API: Voicemail Text Fallback
+router.post('/api/voicemail/text', async (req: Request, res: Response) => {
+  try {
+    const { transcript } = req.body;
+    
+    if (!transcript) {
+        return res.status(400).json({ error: 'Missing transcript' });
+    }
+
+    // Generate Request Card
+    const requestCard = MockLLMService.generateRequestCard(transcript);
+    
+    // Store for debug/driver fetch
+    latestRequestCard = requestCard;
+
+    // Generate Briefing
+    const briefing = MockLLMService.generateBriefing(requestCard);
+
+    // Generate TTS URL
+    const briefingAudioUrl = await MockLLMService.generateTTS(briefing);
+
+    res.json({
+      transcript,
+      requestCard,
+      briefingAudioUrl,
+      briefingText: briefing
+    });
+  } catch (error) {
+    console.error('Error in voicemail text fallback:', error);
     res.status(500).json({ error: 'Internal Server Error' });
   }
 });

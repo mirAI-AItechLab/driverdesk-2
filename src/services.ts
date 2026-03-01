@@ -1,6 +1,10 @@
 import twilio from 'twilio';
 import { RequestCard, TwilioConfig } from './types';
 
+import axios from 'axios';
+import fs from 'fs-extra';
+import path from 'path';
+
 export class MockLLMService {
   static generateRequestCard(transcript: string): RequestCard {
     // Mock logic: simplistic keyword extraction
@@ -20,7 +24,50 @@ export class MockLLMService {
   }
 
   static generateBriefing(card: RequestCard): string {
-    return `New Request: ${card.request_type.toUpperCase()} | Priority: ${card.priority} | Time: ${card.time_window}`;
+    return `New Request: ${card.request_type.toUpperCase()} | Priority: ${card.priority} | Time: ${card.time_window}. ${card.raw_transcript.substring(0, 50)}...`;
+  }
+
+  static async generateTTS(text: string): Promise<string | null> {
+    // Check for MiniMax API Key
+    const minimaxApiKey = process.env.MINIMAX_API_KEY;
+    const minimaxGroupId = process.env.MINIMAX_GROUP_ID;
+
+    if (!minimaxApiKey || !minimaxGroupId) {
+      console.log('MiniMax API key/Group ID not found, skipping TTS.');
+      return null; 
+    }
+
+    try {
+      const url = `https://api.minimax.chat/v1/text_to_speech?GroupId=${minimaxGroupId}`;
+      const response = await axios.post(url, {
+        voice_id: 'male-qn-qingse', // Example voice ID
+        text: text,
+        model: 'speech-01'
+      }, {
+        headers: {
+          'Authorization': `Bearer ${minimaxApiKey}`,
+          'Content-Type': 'application/json'
+        },
+        responseType: 'arraybuffer' // Important for binary data
+      });
+
+      // Save to file
+      const timestamp = Date.now();
+      const filename = `briefing_${timestamp}.mp3`;
+      const publicDir = path.join(process.cwd(), 'public');
+      const filePath = path.join(publicDir, filename);
+
+      await fs.ensureDir(publicDir);
+      await fs.writeFile(filePath, response.data);
+
+      // Return public URL
+      const baseUrl = process.env.PUBLIC_BASE_URL || 'http://localhost:3000';
+      return `${baseUrl}/public/${filename}`;
+
+    } catch (error) {
+      console.error('TTS Generation failed:', error);
+      return null;
+    }
   }
 }
 
